@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 
 // Staff layout
 import AppLayout from "./components/layout/AppLayout";
@@ -33,9 +33,12 @@ import MemberMessagesPage from "./pages/member/MemberMessagesPage";
 
 export default function App() {
   return (
-    <BrowserRouter>
+    <HashRouter>
       <Routes>
-        {/* PUBLIC STAFF AUTHENTICATION */}
+        {/* =========================================
+            PUBLIC STAFF AUTHENTICATION
+        ========================================= */}
+
         <Route path="/login" element={<LoginPage />} />
 
         <Route
@@ -52,7 +55,10 @@ export default function App() {
           element={<Navigate to="/login" replace />}
         />
 
-        {/* PUBLIC MEMBER AUTHENTICATION */}
+        {/* =========================================
+            PUBLIC MEMBER AUTHENTICATION
+        ========================================= */}
+
         <Route path="/member/login" element={<MemberLoginPage />} />
 
         <Route
@@ -60,7 +66,10 @@ export default function App() {
           element={<AcceptInvitationPage />}
         />
 
-        {/* PROTECTED MEMBER WORKSPACE */}
+        {/* =========================================
+            PROTECTED MEMBER WORKSPACE
+        ========================================= */}
+
         <Route
           path="/member"
           element={
@@ -92,7 +101,10 @@ export default function App() {
           />
         </Route>
 
-        {/* PROTECTED STAFF WORKSPACE */}
+        {/* =========================================
+            PROTECTED STAFF WORKSPACE
+        ========================================= */}
+
         <Route
           element={
             <ProtectedRoute>
@@ -120,9 +132,10 @@ export default function App() {
             }
           />
 
+          {/* Unknown staff routes */}
           <Route path="*" element={<Navigate to="/" replace />} />
         </Route>
       </Routes>
-    </BrowserRouter>
+    </HashRouter>
   );
 }
