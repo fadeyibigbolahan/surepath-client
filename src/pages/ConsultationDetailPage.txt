@@ -1,0 +1,2651 @@
+import { useCallback, useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+
+import {
+  getConsultationCaseById,
+  getDiscoveryAssessment,
+  getNextDiscoveryQuestion,
+  submitDiscoveryResponse,
+  generateCoverageBlueprint,
+  getCoverageBlueprint,
+  updateBlueprintInformationGap,
+  reviewCoverageBlueprint,
+  reopenCoverageBlueprint,
+  getDecisionGate,
+  transitionConsultationStage,
+  getVerificationAssessment,
+  updateVerificationItem,
+  completeVerification,
+  getStaff,
+  assignConsultationAdvocate,
+} from "../services/api";
+
+import StaffConversationPanel from "../components/StaffConversationPanel";
+
+import { useAuth } from "../context/AuthContext";
+
+// ======================================================
+// HELPERS
+// ======================================================
+
+function formatLabel(value) {
+  if (!value) return "Not set";
+  return String(value).replaceAll("_", " ");
+}
+
+function getMemberName(member) {
+  if (!member) return "Member";
+
+  const name = `${member.firstName || ""} ${member.lastName || ""}`.trim();
+
+  return name || member.email || "Member";
+}
+
+function getAdvocateName(advocate) {
+  if (!advocate) return "Not assigned";
+
+  const name = `${advocate.firstName || ""} ${advocate.lastName || ""}`.trim();
+
+  return name || advocate.name || advocate.email || "Assigned advocate";
+}
+
+function getErrorMessage(error, fallback) {
+  return error.response?.data?.message || error.message || fallback;
+}
+
+function unwrap(result) {
+  return result?.data ?? result;
+}
+
+function unwrapConsultation(result) {
+  const payload = unwrap(result);
+
+  return (
+    payload?.consultation ||
+    payload?.data?.consultation ||
+    payload?.data ||
+    payload
+  );
+}
+
+// ======================================================
+// MAIN PAGE
+// ======================================================
+
+export default function ConsultationDetailPage() {
+  const { id } = useParams();
+  const { user } = useAuth();
+
+  const isAdmin = user?.role === "admin";
+
+  const [selectedCase, setSelectedCase] = useState(null);
+  const [detailsLoading, setDetailsLoading] = useState(true);
+  const [detailsError, setDetailsError] = useState("");
+
+  // ====================================================
+  // ADVOCATE ASSIGNMENT
+  // ====================================================
+
+  const [advocates, setAdvocates] = useState([]);
+  const [selectedAdvocateId, setSelectedAdvocateId] = useState("");
+  const [advocatesLoading, setAdvocatesLoading] = useState(false);
+  const [assignmentLoading, setAssignmentLoading] = useState(false);
+  const [assignmentError, setAssignmentError] = useState("");
+  const [assignmentMessage, setAssignmentMessage] = useState("");
+
+  // ====================================================
+  // GUIDED DISCOVERY
+  // ====================================================
+
+  const [discovery, setDiscovery] = useState(null);
+  const [nextQuestion, setNextQuestion] = useState(null);
+  const [discoveryLoading, setDiscoveryLoading] = useState(false);
+  const [discoveryError, setDiscoveryError] = useState("");
+  const [response, setResponse] = useState("");
+  const [requiresFollowUp, setRequiresFollowUp] = useState(false);
+  const [followUpReason, setFollowUpReason] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submitMessage, setSubmitMessage] = useState("");
+
+  // ====================================================
+  // COVERAGE BLUEPRINT
+  // ====================================================
+
+  const [blueprint, setBlueprint] = useState(null);
+  const [blueprintLoading, setBlueprintLoading] = useState(false);
+  const [blueprintError, setBlueprintError] = useState("");
+  const [blueprintMessage, setBlueprintMessage] = useState("");
+  const [blueprintActionLoading, setBlueprintActionLoading] = useState(false);
+  const [gapForms, setGapForms] = useState({});
+  const [reviewDecision, setReviewDecision] = useState("approved");
+
+  // ====================================================
+  // DECISION GATE
+  // ====================================================
+
+  const [decisionGate, setDecisionGate] = useState(null);
+  const [decisionGateLoading, setDecisionGateLoading] = useState(false);
+  const [decisionGateError, setDecisionGateError] = useState("");
+
+  // ====================================================
+  // WORKFLOW TRANSITION
+  // ====================================================
+
+  const [transitionLoading, setTransitionLoading] = useState(false);
+  const [transitionError, setTransitionError] = useState("");
+  const [transitionMessage, setTransitionMessage] = useState("");
+
+  // ====================================================
+  // VERIFICATION
+  // ====================================================
+
+  const [verification, setVerification] = useState(null);
+  const [verificationLoading, setVerificationLoading] = useState(false);
+  const [verificationError, setVerificationError] = useState("");
+  const [verificationMessage, setVerificationMessage] = useState("");
+  const [verificationForms, setVerificationForms] = useState({});
+  const [verificationSaving, setVerificationSaving] = useState({});
+
+  // ====================================================
+  // COMPLETION
+  // ====================================================
+
+  const [completionLoading, setCompletionLoading] = useState(false);
+  const [completionError, setCompletionError] = useState("");
+  const [completionMessage, setCompletionMessage] = useState("");
+
+  // ====================================================
+  // DERIVED CASE STATE
+  // ====================================================
+
+  const isCompleted =
+    selectedCase?.stage === "completed" || selectedCase?.status === "completed";
+
+  const isInVerification =
+    selectedCase?.stage === "verification" ||
+    selectedCase?.stage === "completed";
+
+  // ====================================================
+  // LOAD ACTIVE ADVOCATES
+  // ====================================================
+
+  const loadAdvocates = useCallback(async () => {
+    try {
+      setAdvocatesLoading(true);
+      setAssignmentError("");
+
+      const result = await getStaff();
+      const payload = unwrap(result);
+
+      const staffList = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.staff)
+          ? payload.staff
+          : Array.isArray(payload?.users)
+            ? payload.users
+            : Array.isArray(payload?.data)
+              ? payload.data
+              : [];
+
+      const activeAdvocates = staffList.filter(
+        (staff) =>
+          staff.role === "advocate" &&
+          (staff.status === "active" || staff.isActive === true),
+      );
+
+      setAdvocates(activeAdvocates);
+    } catch (err) {
+      setAssignmentError(
+        getErrorMessage(err, "Unable to load available advocates."),
+      );
+    } finally {
+      setAdvocatesLoading(false);
+    }
+  }, []);
+
+  // ====================================================
+  // ASSIGN / REASSIGN ADVOCATE
+  // ====================================================
+
+  const handleAssignAdvocate = async () => {
+    if (!selectedCase || !selectedAdvocateId) {
+      setAssignmentError("Please select an advocate.");
+      return;
+    }
+
+    try {
+      setAssignmentLoading(true);
+      setAssignmentError("");
+      setAssignmentMessage("");
+
+      const result = await assignConsultationAdvocate(
+        selectedCase._id,
+        selectedAdvocateId,
+      );
+
+      const updatedCase = unwrapConsultation(result);
+
+      if (!updatedCase?._id) {
+        throw new Error(
+          "The advocate assignment was submitted, but the updated consultation could not be read. Refresh the consultation to confirm the assignment.",
+        );
+      }
+
+      setSelectedCase(updatedCase);
+      setSelectedAdvocateId("");
+
+      setAssignmentMessage(
+        result?.message || "Advocate assigned successfully.",
+      );
+    } catch (err) {
+      setAssignmentError(
+        getErrorMessage(err, "Unable to assign this advocate."),
+      );
+    } finally {
+      setAssignmentLoading(false);
+    }
+  };
+
+  // ====================================================
+  // REMOVE ADVOCATE ASSIGNMENT
+  // ====================================================
+
+  const handleUnassignAdvocate = async () => {
+    if (!selectedCase?.advocate) return;
+
+    const confirmed = window.confirm(
+      "Remove the currently assigned advocate from this consultation?",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setAssignmentLoading(true);
+      setAssignmentError("");
+      setAssignmentMessage("");
+
+      const result = await assignConsultationAdvocate(selectedCase._id, null);
+
+      const updatedCase = unwrapConsultation(result);
+
+      if (!updatedCase?._id) {
+        throw new Error(
+          "The assignment removal was submitted, but the updated consultation could not be read. Refresh the consultation to confirm the change.",
+        );
+      }
+
+      setSelectedCase(updatedCase);
+      setSelectedAdvocateId("");
+
+      setAssignmentMessage("Advocate assignment removed successfully.");
+    } catch (err) {
+      setAssignmentError(
+        getErrorMessage(err, "Unable to remove the advocate assignment."),
+      );
+    } finally {
+      setAssignmentLoading(false);
+    }
+  };
+
+  // ====================================================
+  // INITIALIZE BLUEPRINT GAP FORMS
+  // ====================================================
+
+  const initializeGapForms = useCallback((data) => {
+    const forms = {};
+
+    (data?.informationGaps || []).forEach((gap) => {
+      forms[gap._id] = {
+        status: gap.status || "missing",
+        verificationEvidence: gap.verificationEvidence || "",
+        verificationSource: gap.verificationSource || "",
+      };
+    });
+
+    setGapForms(forms);
+  }, []);
+
+  // ====================================================
+  // LOAD DISCOVERY
+  // ====================================================
+
+  const loadDiscovery = useCallback(async (caseId) => {
+    try {
+      setDiscoveryLoading(true);
+      setDiscoveryError("");
+      setSubmitMessage("");
+
+      const [assessmentResult, questionResult] = await Promise.all([
+        getDiscoveryAssessment(caseId),
+        getNextDiscoveryQuestion(caseId),
+      ]);
+
+      setDiscovery(unwrap(assessmentResult));
+      setNextQuestion(unwrap(questionResult));
+    } catch (err) {
+      setDiscoveryError(
+        getErrorMessage(
+          err,
+          "Unable to load Guided Discovery. Please check the backend.",
+        ),
+      );
+    } finally {
+      setDiscoveryLoading(false);
+    }
+  }, []);
+
+  // ====================================================
+  // LOAD COVERAGE BLUEPRINT
+  // ====================================================
+
+  const loadBlueprintWorkspace = useCallback(
+    async (caseId) => {
+      try {
+        setBlueprintLoading(true);
+        setBlueprintError("");
+        setBlueprintMessage("");
+
+        const result = await getCoverageBlueprint(caseId);
+        const data = unwrap(result);
+
+        setBlueprint(data);
+        initializeGapForms(data);
+      } catch (err) {
+        if (err.response?.status === 404) {
+          setBlueprint(null);
+          setGapForms({});
+          setBlueprintError("");
+        } else {
+          setBlueprintError(
+            getErrorMessage(err, "Unable to load the Coverage Blueprint."),
+          );
+        }
+      } finally {
+        setBlueprintLoading(false);
+      }
+    },
+    [initializeGapForms],
+  );
+
+  // ====================================================
+  // LOAD DECISION GATE
+  // ====================================================
+
+  const loadDecisionGate = useCallback(async (caseId) => {
+    try {
+      setDecisionGateLoading(true);
+      setDecisionGateError("");
+
+      const result = await getDecisionGate(caseId);
+
+      setDecisionGate(unwrap(result));
+    } catch (err) {
+      setDecisionGateError(
+        getErrorMessage(err, "Unable to load Decision Gate readiness."),
+      );
+    } finally {
+      setDecisionGateLoading(false);
+    }
+  }, []);
+
+  // ====================================================
+  // LOAD VERIFICATION
+  // ====================================================
+
+  const loadVerification = useCallback(async (caseId) => {
+    try {
+      setVerificationLoading(true);
+      setVerificationError("");
+
+      const result = await getVerificationAssessment(caseId);
+      const data = unwrap(result);
+
+      setVerification(data);
+
+      const forms = {};
+
+      (data?.items || []).forEach((item) => {
+        forms[item.topic] = {
+          status: item.status || "pending",
+          evidence: item.evidence || "",
+          source: item.source || "",
+          notes: item.notes || "",
+          followUpReason: item.followUpReason || "",
+        };
+      });
+
+      setVerificationForms(forms);
+    } catch (err) {
+      setVerificationError(
+        getErrorMessage(err, "Unable to load Verification assessment."),
+      );
+    } finally {
+      setVerificationLoading(false);
+    }
+  }, []);
+
+  // ====================================================
+  // OPEN CONSULTATION
+  // ====================================================
+
+  const openCase = useCallback(
+    async (caseId) => {
+      try {
+        setDetailsLoading(true);
+        setDetailsError("");
+        setSelectedCase(null);
+
+        // Reset advocate assignment state
+        setAdvocates([]);
+        setSelectedAdvocateId("");
+        setAssignmentError("");
+        setAssignmentMessage("");
+
+        // Reset Discovery
+        setDiscovery(null);
+        setNextQuestion(null);
+        setResponse("");
+        setRequiresFollowUp(false);
+        setFollowUpReason("");
+        setSubmitMessage("");
+        setDiscoveryError("");
+
+        // Reset Blueprint
+        setBlueprint(null);
+        setBlueprintError("");
+        setBlueprintMessage("");
+        setGapForms({});
+
+        // Reset Decision Gate
+        setDecisionGate(null);
+        setDecisionGateError("");
+
+        // Reset transition
+        setTransitionError("");
+        setTransitionMessage("");
+
+        // Reset Verification
+        setVerification(null);
+        setVerificationError("");
+        setVerificationMessage("");
+        setVerificationForms({});
+        setVerificationSaving({});
+
+        // Reset completion
+        setCompletionError("");
+        setCompletionMessage("");
+
+        const result = await getConsultationCaseById(caseId);
+        const consultation = unwrap(result);
+
+        setSelectedCase(consultation);
+
+        const workspaceRequests = [
+          loadDiscovery(caseId),
+          loadBlueprintWorkspace(caseId),
+          loadDecisionGate(caseId),
+          loadAdvocates(),
+        ];
+
+        if (
+          consultation.stage === "verification" ||
+          consultation.stage === "completed" ||
+          consultation.status === "completed"
+        ) {
+          workspaceRequests.push(loadVerification(caseId));
+        }
+
+        await Promise.all(workspaceRequests);
+      } catch (err) {
+        setDetailsError(
+          getErrorMessage(err, "Unable to load this consultation's details."),
+        );
+      } finally {
+        setDetailsLoading(false);
+      }
+    },
+    [
+      loadAdvocates,
+      loadBlueprintWorkspace,
+      loadDecisionGate,
+      loadDiscovery,
+      loadVerification,
+    ],
+  );
+
+  // ====================================================
+  // REFRESH WORKSPACE
+  // ====================================================
+
+  const refreshWorkspace = async () => {
+    if (!selectedCase) return;
+
+    const caseId = selectedCase._id;
+
+    try {
+      const result = await getConsultationCaseById(caseId);
+      const latestCase = unwrap(result);
+
+      setSelectedCase(latestCase);
+
+      const workspaceRequests = [
+        loadDiscovery(caseId),
+        loadBlueprintWorkspace(caseId),
+        loadDecisionGate(caseId),
+      ];
+
+      if (
+        latestCase.stage === "verification" ||
+        latestCase.stage === "completed" ||
+        latestCase.status === "completed"
+      ) {
+        workspaceRequests.push(loadVerification(caseId));
+      } else {
+        setVerification(null);
+        setVerificationForms({});
+      }
+
+      await Promise.all(workspaceRequests);
+    } catch (err) {
+      setDetailsError(
+        getErrorMessage(err, "The workspace could not be fully refreshed."),
+      );
+    }
+  };
+
+  // ====================================================
+  // INITIAL PAGE LOAD
+  // ====================================================
+
+  useEffect(() => {
+    if (id) {
+      openCase(id);
+    } else {
+      setDetailsLoading(false);
+      setDetailsError("No consultation ID was provided in the URL.");
+    }
+  }, [id, openCase]);
+
+  // ====================================================
+  // DISCOVERY SUBMISSION
+  // ====================================================
+
+  const handleSubmitResponse = async (event) => {
+    event.preventDefault();
+
+    if (!selectedCase || !nextQuestion || !response.trim() || isCompleted) {
+      return;
+    }
+
+    if (requiresFollowUp && !followUpReason.trim()) {
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      setDiscoveryError("");
+      setSubmitMessage("");
+
+      const topic =
+        nextQuestion.topic ||
+        nextQuestion.nextAction?.topic ||
+        nextQuestion.question?.topic ||
+        discovery?.nextAction?.topic;
+
+      if (!topic) {
+        throw new Error(
+          "The backend did not provide a discovery topic. Please refresh Discovery.",
+        );
+      }
+
+      const result = await submitDiscoveryResponse(selectedCase._id, {
+        topic,
+        content: response.trim(),
+        requiresFollowUp,
+        followUpReason: requiresFollowUp ? followUpReason.trim() : "",
+      });
+
+      const payload = unwrap(result);
+
+      setSubmitMessage(
+        payload.complete
+          ? "Required discovery topics have been captured. Review the assessment before proceeding."
+          : "Response saved successfully.",
+      );
+
+      setResponse("");
+      setRequiresFollowUp(false);
+      setFollowUpReason("");
+
+      await refreshWorkspace();
+    } catch (err) {
+      setDiscoveryError(
+        getErrorMessage(err, "Unable to save this discovery response."),
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // ====================================================
+  // GENERATE COVERAGE BLUEPRINT
+  // ====================================================
+
+  const handleGenerateBlueprint = async () => {
+    if (!selectedCase || isCompleted) return;
+
+    try {
+      setBlueprintActionLoading(true);
+      setBlueprintError("");
+      setBlueprintMessage("");
+
+      const result = await generateCoverageBlueprint(selectedCase._id);
+      const data = unwrap(result);
+
+      setBlueprint(data);
+      initializeGapForms(data);
+
+      setBlueprintMessage(
+        result.message || "Coverage Blueprint generated successfully.",
+      );
+
+      await loadDecisionGate(selectedCase._id);
+    } catch (err) {
+      setBlueprintError(
+        getErrorMessage(err, "Unable to generate the Coverage Blueprint."),
+      );
+    } finally {
+      setBlueprintActionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // UPDATE BLUEPRINT GAP FORM
+  // ====================================================
+
+  const updateGapForm = (gapId, field, value) => {
+    if (isCompleted) return;
+
+    setGapForms((previous) => ({
+      ...previous,
+      [gapId]: {
+        ...(previous[gapId] || {}),
+        [field]: value,
+      },
+    }));
+  };
+
+  // ====================================================
+  // SAVE BLUEPRINT GAP
+  // ====================================================
+
+  const handleSaveGap = async (gap) => {
+    if (!blueprint || isCompleted) return;
+
+    const form = gapForms[gap._id] || {};
+
+    const status = form.status || "missing";
+    const evidence = (form.verificationEvidence || "").trim();
+    const source = (form.verificationSource || "").trim();
+
+    if (status === "resolved" && (!evidence || !source)) {
+      setBlueprintError(
+        "To resolve an information gap, provide both verification evidence and its source.",
+      );
+      return;
+    }
+
+    try {
+      setBlueprintActionLoading(true);
+      setBlueprintError("");
+      setBlueprintMessage("");
+
+      const result = await updateBlueprintInformationGap(
+        blueprint._id,
+        gap._id,
+        {
+          status,
+          verificationEvidence: evidence,
+          verificationSource: source,
+        },
+      );
+
+      const updatedBlueprint = unwrap(result);
+
+      setBlueprint(updatedBlueprint);
+      initializeGapForms(updatedBlueprint);
+
+      setBlueprintMessage("Information gap updated successfully.");
+
+      await loadDecisionGate(selectedCase._id);
+    } catch (err) {
+      setBlueprintError(
+        getErrorMessage(err, "Unable to update this information gap."),
+      );
+    } finally {
+      setBlueprintActionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // REVIEW BLUEPRINT
+  // ====================================================
+
+  const handleReviewBlueprint = async (event) => {
+    event.preventDefault();
+
+    if (!blueprint || isCompleted) return;
+
+    try {
+      setBlueprintActionLoading(true);
+      setBlueprintError("");
+      setBlueprintMessage("");
+
+      const result = await reviewCoverageBlueprint(blueprint._id, {
+        decision: reviewDecision,
+      });
+
+      const updatedBlueprint = unwrap(result);
+
+      setBlueprint(updatedBlueprint);
+      initializeGapForms(updatedBlueprint);
+
+      setBlueprintMessage(
+        reviewDecision === "approved"
+          ? "Coverage Blueprint approved."
+          : "Changes requested for the Coverage Blueprint.",
+      );
+
+      await loadDecisionGate(selectedCase._id);
+    } catch (err) {
+      setBlueprintError(
+        getErrorMessage(err, "Unable to complete the Blueprint review."),
+      );
+    } finally {
+      setBlueprintActionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // REOPEN BLUEPRINT
+  // ====================================================
+
+  const handleReopenBlueprint = async () => {
+    if (!blueprint || isCompleted) return;
+
+    const confirmed = window.confirm(
+      "Reopen this approved Blueprint for changes? It will no longer be approved.",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setBlueprintActionLoading(true);
+      setBlueprintError("");
+      setBlueprintMessage("");
+
+      const result = await reopenCoverageBlueprint(blueprint._id);
+      const updatedBlueprint = unwrap(result);
+
+      setBlueprint(updatedBlueprint);
+      initializeGapForms(updatedBlueprint);
+
+      setReviewDecision("changes_required");
+
+      setBlueprintMessage("Coverage Blueprint reopened for review.");
+
+      await loadDecisionGate(selectedCase._id);
+    } catch (err) {
+      setBlueprintError(
+        getErrorMessage(err, "Unable to reopen the Coverage Blueprint."),
+      );
+    } finally {
+      setBlueprintActionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // CONTROLLED DISCOVERY -> VERIFICATION TRANSITION
+  // ====================================================
+
+  const handleMoveToVerification = async () => {
+    if (!selectedCase || !decisionGate || isCompleted) return;
+
+    if (
+      selectedCase.stage !== "discovery" ||
+      decisionGate.readiness !== "ready"
+    ) {
+      setTransitionError(
+        "This consultation is not currently eligible to enter Verification.",
+      );
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "Move this consultation into Verification? The Decision Gate will be checked again by the backend.",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setTransitionLoading(true);
+      setTransitionError("");
+      setTransitionMessage("");
+
+      await transitionConsultationStage(selectedCase._id, "verification");
+
+      setTransitionMessage(
+        "Consultation successfully moved into Verification.",
+      );
+
+      await refreshWorkspace();
+    } catch (err) {
+      setTransitionError(
+        getErrorMessage(
+          err,
+          "Unable to move this consultation into Verification.",
+        ),
+      );
+
+      await loadDecisionGate(selectedCase._id);
+    } finally {
+      setTransitionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // UPDATE VERIFICATION FORM
+  // ====================================================
+
+  const updateVerificationForm = (topic, field, value) => {
+    if (isCompleted) return;
+
+    setVerificationForms((previous) => ({
+      ...previous,
+      [topic]: {
+        ...(previous[topic] || {}),
+        [field]: value,
+      },
+    }));
+  };
+
+  // ====================================================
+  // SAVE VERIFICATION ITEM
+  // ====================================================
+
+  const handleSaveVerification = async (item) => {
+    if (!selectedCase || isCompleted) return;
+
+    const form = verificationForms[item.topic] || {};
+
+    const status = form.status || "pending";
+    const evidence = (form.evidence || "").trim();
+    const source = (form.source || "").trim();
+    const followUpReason = (form.followUpReason || "").trim();
+
+    if (status === "verified") {
+      if (item.evidenceRequired && !evidence) {
+        setVerificationError(
+          "Evidence is required before marking this item as verified.",
+        );
+        return;
+      }
+
+      if (!item.acceptedSources?.includes(source)) {
+        setVerificationError("Select an accepted verification source.");
+        return;
+      }
+    }
+
+    if (status === "requires_follow_up" && !followUpReason) {
+      setVerificationError("Provide a reason for the required follow-up.");
+      return;
+    }
+
+    try {
+      setVerificationSaving((previous) => ({
+        ...previous,
+        [item.topic]: true,
+      }));
+
+      setVerificationError("");
+      setVerificationMessage("");
+
+      await updateVerificationItem(selectedCase._id, item.topic, {
+        status,
+        evidence,
+        source,
+        notes: (form.notes || "").trim(),
+        followUpReason,
+      });
+
+      await loadVerification(selectedCase._id);
+
+      setVerificationMessage(`${item.label} updated successfully.`);
+    } catch (err) {
+      setVerificationError(
+        getErrorMessage(err, "Unable to save verification."),
+      );
+    } finally {
+      setVerificationSaving((previous) => ({
+        ...previous,
+        [item.topic]: false,
+      }));
+    }
+  };
+
+  // ====================================================
+  // COMPLETE VERIFICATION
+  // ====================================================
+
+  const handleCompleteVerification = async () => {
+    if (
+      !selectedCase ||
+      selectedCase.stage !== "verification" ||
+      !verification?.summary?.complete ||
+      isCompleted
+    ) {
+      return;
+    }
+
+    const confirmed = window.confirm(
+      "All required Verification checks have passed. Complete this consultation and close the case? This action cannot be reversed from this workspace.",
+    );
+
+    if (!confirmed) return;
+
+    try {
+      setCompletionLoading(true);
+      setCompletionError("");
+      setCompletionMessage("");
+
+      const result = await completeVerification(selectedCase._id);
+      const payload = unwrap(result);
+
+      setCompletionMessage(
+        payload.message ||
+          "Verification completed and consultation closed successfully.",
+      );
+
+      await refreshWorkspace();
+    } catch (err) {
+      setCompletionError(
+        getErrorMessage(err, "Unable to complete Verification."),
+      );
+
+      await loadVerification(selectedCase._id);
+    } finally {
+      setCompletionLoading(false);
+    }
+  };
+
+  // ====================================================
+  // DERIVED DISCOVERY VALUES
+  // ====================================================
+
+  const currentAction = discovery?.nextAction;
+
+  const currentTopic = discovery?.topics?.find(
+    (item) => item.topic === currentAction?.topic,
+  );
+
+  const questionText =
+    currentTopic?.question ||
+    currentAction?.question ||
+    nextQuestion?.question ||
+    "";
+
+  const activeTopic =
+    currentTopic ||
+    (nextQuestion?.topic
+      ? discovery?.topics?.find((item) => item.topic === nextQuestion.topic)
+      : null);
+
+  const discoveryComplete =
+    Boolean(discovery?.summary?.requiredTopicsComplete) ||
+    currentAction?.type === "review";
+
+  // ====================================================
+  // DERIVED BLUEPRINT VALUES
+  // ====================================================
+
+  const unresolvedGaps =
+    blueprint?.informationGaps?.filter((gap) => gap.status !== "resolved") ||
+    [];
+
+  const isBlueprintApproved = blueprint?.reviewStatus === "approved";
+
+  // ====================================================
+  // DERIVED DECISION GATE VALUES
+  // ====================================================
+
+  const canMoveToVerification =
+    selectedCase?.stage === "discovery" &&
+    selectedCase?.status !== "on_hold" &&
+    !isCompleted &&
+    decisionGate?.readiness === "ready" &&
+    !transitionLoading &&
+    !decisionGateLoading;
+
+  // ====================================================
+  // LOADING SCREEN
+  // ====================================================
+
+  if (detailsLoading) {
+    return (
+      <Panel>
+        <p className="text-sm text-slate-500">
+          Loading consultation workspace...
+        </p>
+      </Panel>
+    );
+  }
+
+  // ====================================================
+  // ERROR SCREEN
+  // ====================================================
+
+  if (detailsError || !selectedCase) {
+    return (
+      <Panel>
+        <ErrorMessage
+          message={detailsError || "The requested consultation was not found."}
+        />
+
+        <Link to="/consultations" className="secondary-button mt-4 inline-flex">
+          Back to consultations
+        </Link>
+      </Panel>
+    );
+  }
+
+  // ====================================================
+  // RENDER
+  // ====================================================
+
+  return (
+    <div className="space-y-6">
+      {/* ================================================
+          CONSULTATION OVERVIEW
+      ================================================ */}
+
+      <Panel>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+              Consultation workspace
+            </p>
+
+            <h2 className="mt-2 text-xl font-bold text-slate-950">
+              {selectedCase.title || "Member Consultation"}
+            </h2>
+
+            <p className="mt-1 break-all text-sm text-slate-500">
+              {getMemberName(selectedCase.member)} · Case ID: {selectedCase._id}
+            </p>
+          </div>
+
+          <Link
+            to="/consultations"
+            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium hover:bg-slate-50"
+          >
+            Back to consultations
+          </Link>
+        </div>
+
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Detail label="Stage" value={formatLabel(selectedCase.stage)} />
+
+          <Detail label="Status" value={formatLabel(selectedCase.status)} />
+
+          <Detail
+            label="SOA status"
+            value={formatLabel(selectedCase.soaStatus)}
+          />
+
+          {/* ADVOCATE ASSIGNMENT */}
+
+          <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 sm:col-span-2 lg:col-span-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm text-slate-500">Assigned advocate</p>
+
+                <p className="mt-1 font-semibold text-slate-900">
+                  {getAdvocateName(selectedCase.advocate)}
+                </p>
+
+                {selectedCase.advocate?.email && (
+                  <p className="mt-1 text-xs text-slate-500">
+                    {selectedCase.advocate.email}
+                  </p>
+                )}
+              </div>
+
+              {selectedCase.advocate && <StatusPill status="assigned" />}
+            </div>
+
+            {isAdmin && !isCompleted && (
+              <div className="mt-4 space-y-3">
+                <div>
+                  <label
+                    htmlFor="consultation-advocate"
+                    className="mb-2 block text-sm font-medium text-slate-700"
+                  >
+                    {selectedCase.advocate
+                      ? "Reassign advocate"
+                      : "Select an advocate"}
+                  </label>
+
+                  <select
+                    id="consultation-advocate"
+                    value={selectedAdvocateId}
+                    onChange={(event) =>
+                      setSelectedAdvocateId(event.target.value)
+                    }
+                    disabled={advocatesLoading || assignmentLoading}
+                    className="field-input"
+                  >
+                    <option value="">
+                      {advocatesLoading
+                        ? "Loading advocates..."
+                        : "Choose an advocate"}
+                    </option>
+
+                    {advocates.map((advocate) => (
+                      <option key={advocate._id} value={advocate._id}>
+                        {getAdvocateName(advocate)}
+                        {advocate.email ? ` — ${advocate.email}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAssignAdvocate}
+                    disabled={!selectedAdvocateId || assignmentLoading}
+                    className="primary-button"
+                  >
+                    {assignmentLoading
+                      ? "Saving..."
+                      : selectedCase.advocate
+                        ? "Reassign advocate"
+                        : "Assign advocate"}
+                  </button>
+
+                  {selectedCase.advocate && (
+                    <button
+                      type="button"
+                      onClick={handleUnassignAdvocate}
+                      disabled={assignmentLoading}
+                      className="rounded-lg border border-red-200 px-4 py-2 text-sm font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Remove assignment
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={loadAdvocates}
+                    disabled={advocatesLoading || assignmentLoading}
+                    className="secondary-button"
+                  >
+                    {advocatesLoading ? "Refreshing..." : "Refresh advocates"}
+                  </button>
+                </div>
+
+                {advocates.length === 0 && !advocatesLoading && (
+                  <p className="text-xs text-amber-700">
+                    No active advocates are currently available for assignment.
+                    Check Staff Management.
+                  </p>
+                )}
+
+                {assignmentError && <ErrorMessage message={assignmentError} />}
+
+                {assignmentMessage && (
+                  <SuccessMessage message={assignmentMessage} />
+                )}
+              </div>
+            )}
+
+            {isAdmin && !isCompleted && (
+              <p className="mt-3 text-xs text-slate-500">
+                Advocate assignment is read-only because this consultation is
+                completed.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {isAdmin && !isCompleted && (
+          <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+            <div className="flex items-start gap-3">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 font-bold text-emerald-700">
+                ✓
+              </span>
+
+              <div>
+                <h3 className="font-semibold text-emerald-900">
+                  Consultation completed
+                </h3>
+
+                <p className="mt-1 text-sm leading-6 text-emerald-800">
+                  This consultation has passed its configured Verification
+                  requirements and has been closed. Its records are available
+                  below in read-only mode.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="mt-6 border-t border-slate-100 pt-5">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Consultation notes
+          </h3>
+
+          <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-600">
+            {selectedCase.consultationNotes?.trim() ||
+              "No consultation notes have been recorded."}
+          </p>
+        </div>
+      </Panel>
+
+      {/* MEMBER CONVERSATION */}
+      <StaffConversationPanel
+        caseId={selectedCase?._id || id}
+        advocateAssigned={Boolean(selectedCase?.advocate)}
+      />
+
+      {/* ================================================
+          GUIDED DISCOVERY
+      ================================================ */}
+
+      <Panel>
+        <SectionHeading
+          eyebrow="Phase 1 · Guided Discovery"
+          title="Understand the member’s needs"
+          description="Capture the five required topics before generating a Coverage Blueprint."
+          action={
+            <button
+              onClick={() => loadDiscovery(selectedCase._id)}
+              disabled={discoveryLoading}
+              className="secondary-button"
+            >
+              Refresh assessment
+            </button>
+          }
+        />
+
+        {discoveryLoading && (
+          <p className="mt-6 text-sm text-slate-500">
+            Loading discovery assessment...
+          </p>
+        )}
+
+        {discoveryError && <ErrorMessage message={discoveryError} />}
+
+        {!discoveryLoading && discovery && (
+          <>
+            <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Metric
+                label="Captured"
+                value={discovery.summary?.captured ?? 0}
+              />
+
+              <Metric label="Missing" value={discovery.summary?.missing ?? 0} />
+
+              <Metric
+                label="Needs clarification"
+                value={discovery.summary?.needsClarification ?? 0}
+              />
+
+              <Metric
+                label="Required topics"
+                value={`${discovery.summary?.captured ?? 0}/${
+                  discovery.summary?.totalTopics ?? 5
+                }`}
+              />
+            </div>
+
+            <div className="mt-6 space-y-3">
+              {discovery.topics?.map((topic) => (
+                <div
+                  key={topic.topic}
+                  className="rounded-xl border border-slate-200 p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-slate-900">
+                        {topic.label}
+                      </p>
+
+                      <p className="mt-1 text-xs text-slate-500">
+                        {topic.question}
+                      </p>
+                    </div>
+
+                    <StatusPill status={topic.status} />
+                  </div>
+
+                  {topic.latestResponse && (
+                    <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-slate-600">
+                      {topic.latestResponse}
+                    </p>
+                  )}
+
+                  {topic.status === "needs_clarification" &&
+                    topic.followUpReason && (
+                      <p className="mt-2 text-sm text-amber-700">
+                        Clarification needed: {topic.followUpReason}
+                      </p>
+                    )}
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-8 rounded-2xl border border-blue-100 bg-blue-50/60 p-5 sm:p-6">
+              <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+                Next discovery action
+              </p>
+
+              {discoveryComplete ? (
+                <div className="mt-3">
+                  <h3 className="text-lg font-semibold text-slate-950">
+                    Discovery responses captured
+                  </h3>
+
+                  <p className="mt-2 text-sm leading-6 text-slate-600">
+                    {currentAction?.message ||
+                      "Review the assessment before proceeding."}
+                  </p>
+
+                  <p className="mt-3 text-sm font-medium text-slate-700">
+                    Next: review the information, then generate the Coverage
+                    Blueprint below.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <h3 className="mt-2 text-lg font-semibold text-slate-950">
+                    {activeTopic?.label ||
+                      currentAction?.label ||
+                      "Continue discovery"}
+                  </h3>
+
+                  <p className="mt-2 text-sm leading-6 text-slate-700">
+                    {questionText ||
+                      "The next question could not be determined. Refresh the assessment."}
+                  </p>
+
+                  {currentAction?.reason && (
+                    <p className="mt-2 text-sm text-slate-500">
+                      Why this matters: {currentAction.reason}
+                    </p>
+                  )}
+
+                  {!isCompleted && (
+                    <form
+                      onSubmit={handleSubmitResponse}
+                      className="mt-5 space-y-4"
+                    >
+                      <div>
+                        <label
+                          htmlFor="discovery-response"
+                          className="mb-2 block text-sm font-medium text-slate-700"
+                        >
+                          Member response
+                        </label>
+
+                        <textarea
+                          id="discovery-response"
+                          value={response}
+                          onChange={(event) => setResponse(event.target.value)}
+                          rows={4}
+                          required
+                          placeholder="Record the member’s response in their own words..."
+                          className="field-input"
+                        />
+                      </div>
+
+                      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-slate-200 bg-white p-4">
+                        <input
+                          type="checkbox"
+                          checked={requiresFollowUp}
+                          onChange={(event) => {
+                            setRequiresFollowUp(event.target.checked);
+
+                            if (!event.target.checked) {
+                              setFollowUpReason("");
+                            }
+                          }}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-500"
+                        />
+
+                        <span>
+                          <span className="block text-sm font-medium text-slate-900">
+                            This response needs clarification
+                          </span>
+
+                          <span className="mt-1 block text-sm text-slate-500">
+                            Keep this topic open for follow-up.
+                          </span>
+                        </span>
+                      </label>
+
+                      {requiresFollowUp && (
+                        <div>
+                          <label
+                            htmlFor="follow-up-reason"
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                          >
+                            Clarification reason
+                          </label>
+
+                          <textarea
+                            id="follow-up-reason"
+                            value={followUpReason}
+                            onChange={(event) =>
+                              setFollowUpReason(event.target.value)
+                            }
+                            rows={2}
+                            required
+                            placeholder="Explain what needs to be clarified..."
+                            className="field-input"
+                          />
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={
+                          submitting ||
+                          !response.trim() ||
+                          (requiresFollowUp && !followUpReason.trim())
+                        }
+                        className="primary-button"
+                      >
+                        {submitting
+                          ? "Saving response..."
+                          : "Save response and continue"}
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
+
+            {submitMessage && <SuccessMessage message={submitMessage} />}
+
+            {discovery.whatAmIMissing?.length > 0 && (
+              <div className="mt-6">
+                <h3 className="font-semibold text-slate-900">
+                  What am I missing?
+                </h3>
+
+                <ul className="mt-3 space-y-2">
+                  {discovery.whatAmIMissing.map((item) => (
+                    <li
+                      key={`${item.topic}-${item.type}`}
+                      className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm"
+                    >
+                      <p className="font-medium text-amber-900">
+                        {item.message}
+                      </p>
+
+                      <p className="mt-1 text-amber-800">{item.reason}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </Panel>
+
+      {/* ================================================
+          COVERAGE BLUEPRINT
+      ================================================ */}
+
+      <Panel>
+        <SectionHeading
+          eyebrow="Phase 1 · Coverage Blueprint"
+          title="Review the member’s coverage picture"
+          description="Generate the Blueprint from recorded discovery, verify outstanding information, and record a review decision."
+          action={
+            <button
+              onClick={() => loadBlueprintWorkspace(selectedCase._id)}
+              disabled={blueprintLoading || blueprintActionLoading}
+              className="secondary-button"
+            >
+              Refresh Blueprint
+            </button>
+          }
+        />
+
+        {blueprintLoading && (
+          <p className="mt-6 text-sm text-slate-500">
+            Loading Coverage Blueprint...
+          </p>
+        )}
+
+        {blueprintError && <ErrorMessage message={blueprintError} />}
+
+        {blueprintMessage && <SuccessMessage message={blueprintMessage} />}
+
+        {!blueprintLoading && !blueprint && (
+          <div className="mt-6 rounded-xl border border-dashed border-slate-300 p-6">
+            <h3 className="font-semibold text-slate-900">
+              No Coverage Blueprint yet
+            </h3>
+
+            <p className="mt-2 text-sm leading-6 text-slate-600">
+              Generate the Blueprint after required discovery topics have been
+              captured. The backend will validate whether generation is allowed.
+            </p>
+
+            {!isCompleted && (
+              <button
+                onClick={handleGenerateBlueprint}
+                disabled={blueprintActionLoading || !discoveryComplete}
+                className="primary-button mt-4"
+              >
+                {blueprintActionLoading
+                  ? "Generating..."
+                  : "Generate Coverage Blueprint"}
+              </button>
+            )}
+
+            {!discoveryComplete && (
+              <p className="mt-2 text-xs text-slate-500">
+                Complete Guided Discovery first.
+              </p>
+            )}
+          </div>
+        )}
+
+        {!blueprintLoading && blueprint && (
+          <>
+            <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <Metric
+                label="Information gaps"
+                value={blueprint.informationGaps?.length || 0}
+              />
+
+              <Metric label="Unresolved gaps" value={unresolvedGaps.length} />
+
+              <Metric
+                label="Review status"
+                value={formatLabel(blueprint.reviewStatus)}
+              />
+
+              <Metric
+                label="Verification"
+                value={unresolvedGaps.length === 0 ? "Complete" : "Pending"}
+              />
+            </div>
+
+            <div className="mt-6 grid gap-4 lg:grid-cols-2">
+              <BlueprintField
+                label="Member priorities"
+                value={blueprint.memberPriorities}
+              />
+
+              <BlueprintField
+                label="Current coverage"
+                value={blueprint.currentCoverage}
+              />
+
+              <BlueprintField
+                label="Healthcare providers"
+                value={blueprint.providerNeeds}
+              />
+
+              <BlueprintField
+                label="Prescription needs"
+                value={blueprint.prescriptionNeeds}
+              />
+
+              <div className="lg:col-span-2">
+                <BlueprintField
+                  label="Member concerns"
+                  value={blueprint.memberConcerns}
+                />
+              </div>
+            </div>
+
+            {/* BLUEPRINT INFORMATION GAPS */}
+
+            <div className="mt-8">
+              <h3 className="text-lg font-semibold text-slate-950">
+                Information gaps and verification
+              </h3>
+
+              <p className="mt-1 text-sm text-slate-500">
+                Record what was verified and where the information came from. Do
+                not mark a gap resolved without both fields.
+              </p>
+
+              {blueprint.informationGaps?.length === 0 && (
+                <p className="mt-4 rounded-xl border border-slate-200 p-4 text-sm text-slate-500">
+                  No information gaps are recorded for this Blueprint.
+                </p>
+              )}
+
+              <div className="mt-4 space-y-4">
+                {blueprint.informationGaps?.map((gap) => {
+                  const form = gapForms[gap._id] || {};
+
+                  const locked =
+                    isBlueprintApproved ||
+                    blueprintActionLoading ||
+                    isCompleted;
+
+                  return (
+                    <div
+                      key={gap._id}
+                      className="rounded-xl border border-slate-200 p-5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h4 className="font-semibold text-slate-900">
+                            {formatLabel(gap.field)}
+                          </h4>
+
+                          <p className="mt-1 text-sm leading-6 text-slate-600">
+                            {gap.reason ||
+                              "Additional information or verification is required."}
+                          </p>
+                        </div>
+
+                        <StatusPill status={gap.status} />
+                      </div>
+
+                      {gap.status === "resolved" && (
+                        <div className="mt-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800">
+                          <p>
+                            <strong>Evidence:</strong>{" "}
+                            {gap.verificationEvidence}
+                          </p>
+
+                          <p className="mt-1">
+                            <strong>Source:</strong> {gap.verificationSource}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="mt-4 grid gap-4 md:grid-cols-2">
+                        <div>
+                          <label className="mb-2 block text-sm font-medium text-slate-700">
+                            Verification status
+                          </label>
+
+                          <select
+                            value={form.status || gap.status}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateGapForm(
+                                gap._id,
+                                "status",
+                                event.target.value,
+                              )
+                            }
+                            className="field-input"
+                          >
+                            <option value="missing">Missing</option>
+
+                            <option value="pending_verification">
+                              Pending verification
+                            </option>
+
+                            <option value="resolved">Resolved</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-2 block text-sm font-medium text-slate-700">
+                            Verification source
+                          </label>
+
+                          <input
+                            value={form.verificationSource ?? ""}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateGapForm(
+                                gap._id,
+                                "verificationSource",
+                                event.target.value,
+                              )
+                            }
+                            placeholder="e.g. member-provided document or approved source"
+                            className="field-input"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label className="mb-2 block text-sm font-medium text-slate-700">
+                            Verification evidence
+                          </label>
+
+                          <textarea
+                            value={form.verificationEvidence ?? ""}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateGapForm(
+                                gap._id,
+                                "verificationEvidence",
+                                event.target.value,
+                              )
+                            }
+                            rows={2}
+                            placeholder="Describe what was verified. Avoid unnecessary sensitive information."
+                            className="field-input"
+                          />
+                        </div>
+                      </div>
+
+                      {!isBlueprintApproved && !isCompleted && (
+                        <button
+                          onClick={() => handleSaveGap(gap)}
+                          disabled={blueprintActionLoading}
+                          className="secondary-button mt-4"
+                        >
+                          {blueprintActionLoading
+                            ? "Saving..."
+                            : "Save verification"}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* BLUEPRINT REVIEW */}
+
+            <div className="mt-8 rounded-xl border border-slate-200 p-5">
+              <h3 className="text-lg font-semibold text-slate-950">
+                Blueprint review
+              </h3>
+
+              <p className="mt-1 text-sm text-slate-500">
+                Approval is only available when all information gaps have been
+                resolved.
+              </p>
+
+              {isBlueprintApproved ? (
+                <div className="mt-4">
+                  <SuccessMessage message="This Coverage Blueprint is approved." />
+
+                  {!isCompleted && (
+                    <button
+                      onClick={handleReopenBlueprint}
+                      disabled={blueprintActionLoading}
+                      className="secondary-button mt-4"
+                    >
+                      Reopen for changes
+                    </button>
+                  )}
+                </div>
+              ) : !isCompleted ? (
+                <form
+                  onSubmit={handleReviewBlueprint}
+                  className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end"
+                >
+                  <div className="flex-1">
+                    <label
+                      htmlFor="review-decision"
+                      className="mb-2 block text-sm font-medium text-slate-700"
+                    >
+                      Review decision
+                    </label>
+
+                    <select
+                      id="review-decision"
+                      value={reviewDecision}
+                      onChange={(event) =>
+                        setReviewDecision(event.target.value)
+                      }
+                      className="field-input"
+                    >
+                      <option value="approved">Approve Blueprint</option>
+
+                      <option value="changes_required">Request changes</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      blueprintActionLoading ||
+                      (reviewDecision === "approved" &&
+                        unresolvedGaps.length > 0)
+                    }
+                    className="primary-button"
+                  >
+                    {blueprintActionLoading
+                      ? "Submitting review..."
+                      : "Submit review decision"}
+                  </button>
+                </form>
+              ) : (
+                <p className="mt-4 text-sm text-slate-500">
+                  This Blueprint is displayed in read-only mode because the
+                  consultation is completed.
+                </p>
+              )}
+
+              {reviewDecision === "approved" &&
+                unresolvedGaps.length > 0 &&
+                !isBlueprintApproved &&
+                !isCompleted && (
+                  <p className="mt-3 text-sm text-amber-700">
+                    Resolve all {unresolvedGaps.length} outstanding gap(s)
+                    before approving.
+                  </p>
+                )}
+            </div>
+          </>
+        )}
+      </Panel>
+
+      {/* ================================================
+          VERIFICATION WORKSPACE
+      ================================================ */}
+
+      {isInVerification && (
+        <Panel>
+          <SectionHeading
+            eyebrow="Phase 1 · Verification"
+            title="Verify the member's information"
+            description="Review information captured during Discovery, record supporting evidence and identify outstanding verification requirements."
+            action={
+              <button
+                onClick={() => loadVerification(selectedCase._id)}
+                disabled={verificationLoading}
+                className="secondary-button"
+              >
+                Refresh verification
+              </button>
+            }
+          />
+
+          {isCompleted && (
+            <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+              This Verification assessment is read-only. The consultation has
+              already been completed.
+            </div>
+          )}
+
+          {verificationLoading && (
+            <p className="mt-5 text-sm text-slate-500">
+              Loading Verification workspace...
+            </p>
+          )}
+
+          {verificationError && <ErrorMessage message={verificationError} />}
+
+          {verificationMessage && (
+            <SuccessMessage message={verificationMessage} />
+          )}
+
+          {!verificationLoading && verification && (
+            <>
+              <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Metric
+                  label="Total checks"
+                  value={verification.summary?.total ?? 0}
+                />
+
+                <Metric
+                  label="Verified"
+                  value={verification.summary?.verified ?? 0}
+                />
+
+                <Metric
+                  label="Outstanding"
+                  value={verification.summary?.outstanding ?? 0}
+                />
+
+                <Metric
+                  label="Follow-up required"
+                  value={verification.summary?.requiresFollowUp ?? 0}
+                />
+              </div>
+
+              <div className="mt-6">
+                <div className="mb-2 flex justify-between text-sm">
+                  <span className="font-medium text-slate-700">
+                    Verification progress
+                  </span>
+
+                  <span className="font-semibold text-slate-900">
+                    {verification.summary?.verified ?? 0}/
+                    {verification.summary?.total ?? 0}
+                  </span>
+                </div>
+
+                <div
+                  className="h-3 overflow-hidden rounded-full bg-slate-100"
+                  role="progressbar"
+                  aria-valuenow={verification.summary?.verified ?? 0}
+                  aria-valuemin={0}
+                  aria-valuemax={verification.summary?.total ?? 0}
+                  aria-label="Verification progress"
+                >
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all"
+                    style={{
+                      width: `${
+                        verification.summary?.total
+                          ? (verification.summary.verified /
+                              verification.summary.total) *
+                            100
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="mt-8 space-y-5">
+                {verification.items?.map((item) => {
+                  const form = verificationForms[item.topic] || {};
+                  const saving = Boolean(verificationSaving[item.topic]);
+                  const locked = isCompleted || saving;
+
+                  return (
+                    <div
+                      key={item.topic}
+                      className="rounded-xl border border-slate-200 p-5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                          <h3 className="font-semibold text-slate-900">
+                            {item.label}
+                          </h3>
+
+                          <p className="mt-1 text-sm leading-6 text-slate-500">
+                            {item.description}
+                          </p>
+                        </div>
+
+                        <StatusPill status={item.status} />
+                      </div>
+
+                      <div className="mt-5 grid gap-4 md:grid-cols-2">
+                        <div>
+                          <label
+                            htmlFor={`verification-status-${item.topic}`}
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                          >
+                            Verification status
+                          </label>
+
+                          <select
+                            id={`verification-status-${item.topic}`}
+                            value={form.status || "pending"}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateVerificationForm(
+                                item.topic,
+                                "status",
+                                event.target.value,
+                              )
+                            }
+                            className="field-input"
+                          >
+                            <option value="pending">Pending</option>
+                            <option value="in_progress">In progress</option>
+                            <option value="verified">Verified</option>
+                            <option value="requires_follow_up">
+                              Requires follow-up
+                            </option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor={`verification-source-${item.topic}`}
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                          >
+                            Verification source
+                          </label>
+
+                          <select
+                            id={`verification-source-${item.topic}`}
+                            value={form.source || ""}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateVerificationForm(
+                                item.topic,
+                                "source",
+                                event.target.value,
+                              )
+                            }
+                            className="field-input"
+                          >
+                            <option value="">Select source</option>
+
+                            {item.acceptedSources?.map((source) => (
+                              <option key={source} value={source}>
+                                {formatLabel(source)}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label
+                            htmlFor={`verification-evidence-${item.topic}`}
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                          >
+                            Verification evidence
+                          </label>
+
+                          <textarea
+                            id={`verification-evidence-${item.topic}`}
+                            value={form.evidence || ""}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateVerificationForm(
+                                item.topic,
+                                "evidence",
+                                event.target.value,
+                              )
+                            }
+                            rows={3}
+                            placeholder="Describe what was checked and what was established..."
+                            className="field-input"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label
+                            htmlFor={`verification-notes-${item.topic}`}
+                            className="mb-2 block text-sm font-medium text-slate-700"
+                          >
+                            Additional notes
+                          </label>
+
+                          <textarea
+                            id={`verification-notes-${item.topic}`}
+                            value={form.notes || ""}
+                            disabled={locked}
+                            onChange={(event) =>
+                              updateVerificationForm(
+                                item.topic,
+                                "notes",
+                                event.target.value,
+                              )
+                            }
+                            rows={2}
+                            placeholder="Add relevant observations..."
+                            className="field-input"
+                          />
+                        </div>
+
+                        {form.status === "requires_follow_up" && (
+                          <div className="md:col-span-2">
+                            <label
+                              htmlFor={`verification-followup-${item.topic}`}
+                              className="mb-2 block text-sm font-medium text-slate-700"
+                            >
+                              Follow-up reason
+                            </label>
+
+                            <textarea
+                              id={`verification-followup-${item.topic}`}
+                              value={form.followUpReason || ""}
+                              disabled={locked}
+                              onChange={(event) =>
+                                updateVerificationForm(
+                                  item.topic,
+                                  "followUpReason",
+                                  event.target.value,
+                                )
+                              }
+                              rows={2}
+                              placeholder="Explain what still needs to be checked..."
+                              className="field-input"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {item.status === "verified" && item.verifiedAt && (
+                        <div className="mt-4 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-800">
+                          <p>
+                            <strong>Verified on:</strong>{" "}
+                            {new Date(item.verifiedAt).toLocaleString()}
+                          </p>
+
+                          {item.verifiedBy && (
+                            <p className="mt-1">
+                              <strong>Verified by:</strong>{" "}
+                              {typeof item.verifiedBy === "object"
+                                ? item.verifiedBy.name ||
+                                  item.verifiedBy.email ||
+                                  "Recorded advocate"
+                                : "Recorded advocate"}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {!isCompleted && (
+                        <div className="mt-4 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveVerification(item)}
+                            disabled={saving}
+                            className="primary-button"
+                          >
+                            {saving ? "Saving..." : "Save verification"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-8 rounded-xl border border-slate-200 p-5">
+                <h3 className="font-semibold text-slate-900">
+                  Verification readiness
+                </h3>
+
+                <div className="mt-3">
+                  <StatusPill status={verification.readiness} />
+                </div>
+
+                {verification.blockers?.length > 0 && (
+                  <div className="mt-4">
+                    <p className="text-sm font-semibold text-slate-800">
+                      Outstanding requirements
+                    </p>
+
+                    <ul className="mt-3 space-y-2">
+                      {verification.blockers.map((blocker) => (
+                        <li
+                          key={blocker.topic}
+                          className="rounded-lg border border-amber-200 bg-amber-50 p-3"
+                        >
+                          <p className="text-sm font-semibold text-amber-900">
+                            {blocker.label}
+                          </p>
+
+                          <p className="mt-1 text-sm text-amber-800">
+                            {blocker.reason}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {verification.summary?.complete && (
+                  <SuccessMessage
+                    message={
+                      isCompleted
+                        ? "All configured Verification checks passed. This consultation has been completed."
+                        : "All configured Verification checks have passed. You can now complete this consultation."
+                    }
+                  />
+                )}
+              </div>
+
+              {!isCompleted && (
+                <div className="mt-8 rounded-2xl border border-slate-200 p-5 sm:p-6">
+                  <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+                    Final workflow action
+                  </p>
+
+                  <h3 className="mt-2 text-lg font-bold text-slate-950">
+                    Complete consultation
+                  </h3>
+
+                  <p className="mt-2 text-sm leading-6 text-slate-600">
+                    Once all required Verification checks have passed, you can
+                    close this consultation. The backend will independently
+                    validate all requirements before completing the case.
+                  </p>
+
+                  {completionError && (
+                    <ErrorMessage message={completionError} />
+                  )}
+
+                  {completionMessage && (
+                    <SuccessMessage message={completionMessage} />
+                  )}
+
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={handleCompleteVerification}
+                      disabled={
+                        completionLoading ||
+                        !verification.summary?.complete ||
+                        selectedCase.stage !== "verification"
+                      }
+                      className="primary-button"
+                    >
+                      {completionLoading
+                        ? "Completing consultation..."
+                        : "Complete consultation"}
+                    </button>
+                  </div>
+
+                  {!verification.summary?.complete && (
+                    <p className="mt-3 text-sm text-amber-700">
+                      Complete all {verification.summary?.outstanding ?? 0}{" "}
+                      outstanding verification check(s) before closing this
+                      consultation.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {isCompleted && (
+                <div className="mt-8 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 sm:p-6">
+                  <div className="flex items-start gap-3">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-lg font-bold text-emerald-700">
+                      ✓
+                    </span>
+
+                    <div>
+                      <h3 className="text-lg font-bold text-emerald-900">
+                        Consultation successfully completed
+                      </h3>
+
+                      <p className="mt-2 text-sm leading-6 text-emerald-800">
+                        All required Verification checks have passed. This
+                        consultation is now closed. Its Verification records
+                        remain available for review.
+                      </p>
+
+                      <p className="mt-3 text-sm font-medium text-emerald-900">
+                        Final status: Completed
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </Panel>
+      )}
+
+      {/* ================================================
+          DECISION GATE
+      ================================================ */}
+
+      <Panel>
+        <SectionHeading
+          eyebrow="Phase 1 · Decision Gate"
+          title="Readiness and blockers"
+          description="This gate checks Discovery, Blueprint existence, information-gap resolution and Blueprint approval."
+          action={
+            <button
+              onClick={() => loadDecisionGate(selectedCase._id)}
+              disabled={decisionGateLoading || transitionLoading}
+              className="secondary-button"
+            >
+              Refresh readiness
+            </button>
+          }
+        />
+
+        {decisionGateLoading && (
+          <p className="mt-5 text-sm text-slate-500">Checking readiness...</p>
+        )}
+
+        {decisionGateError && <ErrorMessage message={decisionGateError} />}
+
+        {transitionError && <ErrorMessage message={transitionError} />}
+
+        {transitionMessage && <SuccessMessage message={transitionMessage} />}
+
+        {!decisionGateLoading && decisionGate && (
+          <>
+            <div
+              className={`mt-6 rounded-xl border p-5 ${
+                decisionGate.readiness === "ready"
+                  ? "border-emerald-200 bg-emerald-50"
+                  : "border-amber-200 bg-amber-50"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-medium text-slate-600">
+                    Technical readiness
+                  </p>
+
+                  <h3
+                    className={`mt-1 text-2xl font-bold ${
+                      decisionGate.readiness === "ready"
+                        ? "text-emerald-800"
+                        : "text-amber-900"
+                    }`}
+                  >
+                    {formatLabel(decisionGate.readiness)}
+                  </h3>
+                </div>
+
+                <StatusPill status={decisionGate.readiness} />
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              {[
+                ["Discovery complete", decisionGate.checks?.discoveryComplete],
+                ["Blueprint generated", decisionGate.checks?.blueprintExists],
+                [
+                  "Information gaps resolved",
+                  decisionGate.checks?.informationGapsResolved,
+                ],
+                ["Blueprint approved", decisionGate.checks?.blueprintApproved],
+              ].map(([label, passed]) => (
+                <div
+                  key={label}
+                  className="flex items-center gap-3 rounded-xl border border-slate-200 p-4"
+                >
+                  <span
+                    className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-bold ${
+                      passed
+                        ? "bg-emerald-100 text-emerald-700"
+                        : "bg-amber-100 text-amber-800"
+                    }`}
+                  >
+                    {passed ? "✓" : "!"}
+                  </span>
+
+                  <span className="text-sm font-medium text-slate-800">
+                    {label}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {decisionGate.blockers?.length > 0 && (
+              <div className="mt-6">
+                <h3 className="font-semibold text-slate-900">
+                  Current blockers
+                </h3>
+
+                <ul className="mt-3 space-y-2">
+                  {decisionGate.blockers.map((blocker, index) => (
+                    <li
+                      key={`${index}-${blocker}`}
+                      className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"
+                    >
+                      {blocker}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {decisionGate.nextActions?.length > 0 && (
+              <div className="mt-6">
+                <h3 className="font-semibold text-slate-900">
+                  Recommended next actions
+                </h3>
+
+                <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm leading-6 text-slate-600">
+                  {decisionGate.nextActions.map((action, index) => (
+                    <li key={`${index}-${action}`}>{action}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4">
+              <p className="font-semibold text-amber-950">
+                SOA requirements need confirmation
+              </p>
+
+              <p className="mt-1 text-sm leading-6 text-amber-900">
+                {decisionGate.soa?.message ||
+                  "Confirm SOA requirements against Sure Path’s approved business rules before enforcing them."}
+              </p>
+
+              <p className="mt-2 text-xs font-medium uppercase tracking-wide text-amber-800">
+                Current SOA status: {formatLabel(decisionGate.soa?.status)}
+              </p>
+            </div>
+
+            {selectedCase.stage === "discovery" && (
+              <div className="mt-6 rounded-2xl border border-slate-200 p-5 sm:p-6">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+                      Next workflow stage
+                    </p>
+
+                    <h3 className="mt-2 text-lg font-bold text-slate-950">
+                      Verification
+                    </h3>
+
+                    <p className="mt-1 max-w-xl text-sm leading-6 text-slate-500">
+                      Move this consultation into Verification after all
+                      currently implemented Decision Gate requirements pass.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleMoveToVerification}
+                    disabled={!canMoveToVerification}
+                    className="primary-button whitespace-nowrap"
+                  >
+                    {transitionLoading
+                      ? "Moving to Verification..."
+                      : "Move to Verification"}
+                  </button>
+                </div>
+
+                {!canMoveToVerification && (
+                  <p className="mt-3 text-sm text-amber-700">
+                    {decisionGate.readiness !== "ready"
+                      ? "Resolve the Decision Gate blockers before entering Verification."
+                      : "Waiting for readiness evaluation to finish."}
+                  </p>
+                )}
+
+                {decisionGate.readiness === "ready" && (
+                  <p className="mt-3 text-xs leading-5 text-slate-500">
+                    The backend will independently evaluate readiness again
+                    before allowing this transition.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {selectedCase.stage === "verification" && (
+              <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+                <p className="font-semibold text-emerald-900">
+                  This consultation has entered Verification.
+                </p>
+
+                <p className="mt-1 text-sm text-emerald-800">
+                  Complete the Verification requirements above.
+                </p>
+              </div>
+            )}
+
+            {isCompleted && (
+              <div className="mt-6 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+                <p className="font-semibold text-emerald-900">
+                  Workflow completed
+                </p>
+
+                <p className="mt-1 text-sm text-emerald-800">
+                  This consultation has completed the Verification stage and is
+                  now closed.
+                </p>
+              </div>
+            )}
+          </>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+// ======================================================
+// REUSABLE COMPONENTS
+// ======================================================
+
+function Panel({ children }) {
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+      {children}
+    </section>
+  );
+}
+
+function SectionHeading({ eyebrow, title, description, action }) {
+  return (
+    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <div>
+        <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+          {eyebrow}
+        </p>
+
+        <h2 className="mt-2 text-xl font-bold text-slate-950">{title}</h2>
+
+        <p className="mt-1 max-w-3xl text-sm leading-6 text-slate-500">
+          {description}
+        </p>
+      </div>
+
+      {action}
+    </div>
+  );
+}
+
+function Metric({ label, value }) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+      <p className="text-sm text-slate-500">{label}</p>
+      <p className="mt-2 text-2xl font-bold text-slate-950">{value}</p>
+    </div>
+  );
+}
+
+function Detail({ label, value }) {
+  return (
+    <div className="rounded-xl bg-slate-50 p-4">
+      <p className="text-sm text-slate-500">{label}</p>
+      <p className="mt-1 font-medium capitalize text-slate-900">{value}</p>
+    </div>
+  );
+}
+
+function BlueprintField({ label, value }) {
+  return (
+    <div className="rounded-xl border border-slate-200 p-4">
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        {label}
+      </p>
+
+      <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
+        {value?.trim() || "No response recorded."}
+      </p>
+    </div>
+  );
+}
+
+// ======================================================
+// STATUS PILL
+// ======================================================
+
+function StatusPill({ status }) {
+  const styles = {
+    // Discovery
+    captured: "bg-emerald-50 text-emerald-700",
+    missing: "bg-slate-100 text-slate-600",
+    needs_clarification: "bg-amber-50 text-amber-800",
+
+    // Blueprint
+    resolved: "bg-emerald-50 text-emerald-700",
+    pending_verification: "bg-amber-50 text-amber-800",
+    approved: "bg-emerald-50 text-emerald-700",
+    changes_required: "bg-amber-50 text-amber-800",
+    not_reviewed: "bg-slate-100 text-slate-600",
+    in_review: "bg-blue-50 text-blue-700",
+
+    // Decision Gate
+    ready: "bg-emerald-50 text-emerald-700",
+    blocked: "bg-amber-50 text-amber-800",
+
+    // Verification
+    pending: "bg-slate-100 text-slate-600",
+    in_progress: "bg-blue-50 text-blue-700",
+    verified: "bg-emerald-50 text-emerald-700",
+    requires_follow_up: "bg-amber-50 text-amber-800",
+
+    // Advocate assignment
+    assigned: "bg-blue-50 text-blue-700",
+  };
+
+  const labels = {
+    captured: "Captured",
+    missing: "Missing",
+    needs_clarification: "Needs clarification",
+
+    resolved: "Resolved",
+    pending_verification: "Pending verification",
+    approved: "Approved",
+    changes_required: "Changes required",
+    not_reviewed: "Not reviewed",
+    in_review: "In review",
+
+    ready: "Ready",
+    blocked: "Blocked",
+
+    pending: "Pending",
+    in_progress: "In progress",
+    verified: "Verified",
+    requires_follow_up: "Requires follow-up",
+
+    assigned: "Assigned",
+  };
+
+  return (
+    <span
+      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+        styles[status] || "bg-slate-100 text-slate-600"
+      }`}
+    >
+      {labels[status] || formatLabel(status)}
+    </span>
+  );
+}
+
+// ======================================================
+// ERROR MESSAGE
+// ======================================================
+
+function ErrorMessage({ message }) {
+  return (
+    <div className="mt-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+      {message}
+    </div>
+  );
+}
+
+// ======================================================
+// SUCCESS MESSAGE
+// ======================================================
+
+function SuccessMessage({ message }) {
+  return (
+    <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+      {message}
+    </div>
+  );
+}
